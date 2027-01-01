@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
+Allow: /ie/
+Allow: /uk/
+Allow: /in/
 
 Sitemap: https://dealsflare.com/sitemap.xml
