@@ -1,0 +1,83 @@
+name: Daily Dynamic Sitemap
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # Runs every day at 04:00 UTC
+  workflow_dispatch:    # Lets you run it manually anytime
+
+permissions:
+  contents: write
+
+jobs:
+  update-sitemap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate sitemap.xml from Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, urllib.parse, urllib.request, xml.sax.saxutils as sx
+
+          url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+          key = os.environ["SUPABASE_PUBLISHABLE_KEY"].strip()
+          markets = [
+              "ie","uk","in","at","be","bg","hr","cy","cz","dk","ee","fi",
+              "fr","de","gr","hu","it","lv","lt","lu","mt","nl","pl","pt",
+              "ro","sk","si","es","se","is","li","no"
+          ]
+
+          entries = []
+          def add(loc, freq, prio, lastmod=None):
+              lm = f"\n    <lastmod>{sx.escape(lastmod)}</lastmod>" if lastmod else ""
+              entries.append(
+                  f"  <url>\n    <loc>{sx.escape(loc)}</loc>{lm}\n"
+                  f"    <changefreq>{freq}</changefreq>\n    <priority>{prio}</priority>\n  </url>"
+              )
+
+          add("https://dealsflare.com/", "daily", "1.0")
+          add("https://dealsflare.com/about.html", "monthly", "0.6")
+          add("https://dealsflare.com/contact.html", "monthly", "0.6")
+          add("https://dealsflare.com/privacy.html", "yearly", "0.3")
+          add("https://dealsflare.com/delete-account.html", "yearly", "0.3")
+          for c in markets:
+              add(f"https://dealsflare.com/{c}/", "daily", "0.8")
+
+          api = f"{url}/rest/v1/deals?select=id,country_code,created_at&status=eq.approved&order=created_at.desc&limit=5000"
+          headers = {"apikey": key}
+          if key.startswith("eyJ"):
+              headers["Authorization"] = f"Bearer {key}"
+
+          req = urllib.request.Request(api, headers=headers)
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              deals = json.loads(resp.read().decode("utf-8"))
+
+          for d in deals:
+              did = urllib.parse.quote(str(d.get("id", "")))
+              cc = str(d.get("country_code", "ie")).lower()
+              created = str(d.get("created_at", ""))
+              lastmod = created[:10] if len(created) >= 10 else None
+              if did:
+                  add(f"https://dealsflare.com/{cc}/deal/{did}", "daily", "0.9", lastmod)
+
+          xml = (
+              '<?xml version="1.0" encoding="UTF-8"?>\n'
+              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+              + "\n".join(entries)
+              + "\n</urlset>\n"
+          )
+          with open("sitemap.xml", "w", encoding="utf-8") as f:
+              f.write(xml)
+          print(f"Wrote sitemap.xml with {len(deals)} approved deals.")
+          EOF
+
+      - name: Commit updated sitemap.xml
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sitemap.xml
+          git diff --cached --quiet || (git commit -m "chore: update daily sitemap.xml" && git push)
